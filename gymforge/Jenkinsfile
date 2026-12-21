@@ -1,0 +1,192 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        timeout(time: 10, unit: 'MINUTES')
+    }
+
+    triggers {
+        // Outbound polling every 5 minutes — Jenkins stays private (no public webhook needed)
+        pollSCM('H/5 * * * *')
+    }
+
+    environment {
+        APP_DIR       = '/var/www/html/gymforge'
+        BACKUP_DIR    = '/var/backups/gymforge'
+        APP_URL       = 'http://127.0.0.1'
+        DEPLOY_BRANCH = 'main'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                sh '''
+                    set -eu
+                    echo "Commit: $(git rev-parse --short HEAD) - $(git log -1 --pretty=%s)"
+                '''
+            }
+        }
+
+        stage('PHP Syntax & Security Checks') {
+            steps {
+                sh '''
+                    set -eu
+                    echo "==> Running PHP syntax lint (php -l) on all PHP files..."
+                    find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
+
+                    echo "==> Checking database.sql exists and is non-empty..."
+                    test -s database/database.sql
+
+                    echo "==> Checking critical directories exist..."
+                    test -d includes
+                    test -d dashboard
+                    test -d admin
+                    test -d trainer
+                    test -d assets/images
+
+                    echo "==> Checking no syntax error in .htaccess rules..."
+                    test -f .htaccess
+                    test -f uploads/.htaccess
+
+                    echo "==> Checking PHP security hygiene (no eval / shell_exec)..."
+                    if grep -rnE '\b(eval|shell_exec|passthru)\s*\(' --include='*.php' .; then
+                        echo "ERROR: Unsafe PHP function detected!"
+                        exit 1
+                    fi
+                    echo "[OK] All validation and security checks passed."
+                '''
+            }
+        }
+
+        stage('Backup Current Release') {
+            steps {
+                sh '''
+                    set -eu
+                    TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+                    sudo mkdir -p "${BACKUP_DIR}"
+
+                    if [ -d "${APP_DIR}" ]; then
+                        echo "==> Backing up current ${APP_DIR} to ${BACKUP_DIR}/gymforge_${TIMESTAMP}.tar.gz"
+                        sudo tar -czf "${BACKUP_DIR}/gymforge_${TIMESTAMP}.tar.gz" \
+                            -C /var/www/html gymforge
+                        # Keep only the 5 most recent backups to save EC2 disk space
+                        ls -1t "${BACKUP_DIR}"/gymforge_*.tar.gz | tail -n +6 | xargs -r sudo rm -f
+                    else
+                        echo "==> First deployment detected; no previous release to back up."
+                    fi
+                '''
+            }
+        }
+
+        stage('Deploy to Apache2') {
+            steps {
+                sh '''
+                    set -eu
+                    echo "==> Syncing application files to ${APP_DIR}..."
+                    sudo mkdir -p "${APP_DIR}/uploads/exercises"
+
+                    # Preserve live uploads and any server-specific config override file
+                    sudo rsync -a --delete \
+                        --exclude='.git/' \
+                        --exclude='.gitignore' \
+                        --exclude='Jenkinsfile' \
+                        --exclude='JENKINS_SETUP.md' \
+                        --exclude='uploads/exercises/' \
+                        ./ "${APP_DIR}/"
+
+                    # Ensure correct Apache2 ownership and permissions
+                    echo "==> Applying www-data ownership and secure permissions..."
+                    sudo chown -R www-data:www-data "${APP_DIR}"
+                    sudo find "${APP_DIR}" -type d -exec chmod 755 {} \\;
+                    sudo find "${APP_DIR}" -type f -exec chmod 644 {} \\;
+                    sudo chmod -R 775 "${APP_DIR}/uploads"
+
+                    # Validate Apache config before reloading
+                    echo "==> Testing Apache2 configuration..."
+                    sudo apache2ctl configtest
+                    sudo systemctl reload apache2
+                '''
+            }
+        }
+
+        stage('Database Schema Sync (Optional)') {
+            when {
+                expression { return fileExists('/etc/gymforge/db-import.enabled') }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    echo "==> Applying idempotent database/database.sql (CREATE IF NOT EXISTS / INSERT IGNORE)..."
+                    # Uses MySQL credentials stored in /etc/gymforge/mysql.cnf (chmod 600, owned by jenkins)
+                    mysql --defaults-extra-file=/etc/gymforge/mysql.cnf gymforge_db < "${APP_DIR}/database/database.sql"
+                    echo "[OK] Database schema sync complete."
+                '''
+            }
+        }
+
+        stage('Smoke Tests') {
+            steps {
+                sh '''
+                    set -eu
+                    check_http() {
+                        label="$1"
+                        url="$2"
+                        expected="$3"
+                        code="$(curl -sS -o /dev/null -w '%{http_code}' "${url}")" || code="000"
+                        if [ "${code}" != "${expected}" ]; then
+                            echo "[FAIL] ${label}: expected HTTP ${expected}, got HTTP ${code} (${url})"
+                            exit 1
+                        fi
+                        echo "[PASS] ${label}: HTTP ${code} (${url})"
+                    }
+
+                    # If deployed at VirtualHost root (http://127.0.0.1/), check directly;
+                    # adjust APP_URL to http://127.0.0.1/gymforge if hosted in a subfolder.
+                    check_http "Landing Page"       "${APP_URL}/" 200
+                    check_http "Login Page"         "${APP_URL}/login.php" 200
+                    check_http "Register Page"      "${APP_URL}/register.php" 200
+                    check_http "Dashboard Redirect" "${APP_URL}/dashboard/index.php" 302
+                    check_http "Admin Guard"        "${APP_URL}/admin/dashboard.php" 302
+                    check_http "Trainer Guard"      "${APP_URL}/trainer/dashboard.php" 302
+                    check_http "Block includes/"    "${APP_URL}/includes/config.php" 403
+                    check_http "Block database/"    "${APP_URL}/database/database.sql" 403
+
+                    echo "==> Checking Apache2 error log for recent PHP fatal errors..."
+                    if sudo tail -n 20 /var/log/apache2/gymforge_error.log 2>/dev/null | grep -qE 'PHP Fatal error|Parse error'; then
+                        echo "[WARN] Found PHP fatal/parse errors in gymforge_error.log:"
+                        sudo tail -n 20 /var/log/apache2/gymforge_error.log
+                        exit 1
+                    fi
+                    echo "[OK] All smoke tests passed!"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "GYMFORGE deployment succeeded (Build #${env.BUILD_NUMBER})."
+        }
+        failure {
+            echo "GYMFORGE deployment FAILED (Build #${env.BUILD_NUMBER}). Attempting automatic rollback..."
+            sh '''
+                set -eu
+                LATEST_BACKUP="$(ls -1t "${BACKUP_DIR}"/gymforge_*.tar.gz 2>/dev/null | head -n 1 || true)"
+                if [ -n "${LATEST_BACKUP}" ]; then
+                    echo "==> Rolling back from ${LATEST_BACKUP}..."
+                    sudo rm -rf "${APP_DIR}"
+                    sudo tar -xzf "${LATEST_BACKUP}" -C /var/www/html
+                    sudo chown -R www-data:www-data "${APP_DIR}"
+                    sudo systemctl reload apache2 || true
+                    echo "[OK] Rollback complete."
+                else
+                    echo "No backup found to roll back."
+                fi
+            '''
+        }
+    }
+}

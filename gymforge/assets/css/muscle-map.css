@@ -1,0 +1,19 @@
+.gf-anatomy-wrap { background: #141414; border: 1px solid #292929; border-radius: 14px; padding: 18px; }
+.gf-anatomy-views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.gf-anatomy-pane { background: #0f0f0f; border: 1px solid #242424; border-radius: 12px; padding: 14px 10px 10px; text-align: center; }
+.gf-anatomy-label { font-family: 'Barlow Condensed', sans-serif; font-size: 0.92rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #a0a0a0; margin-bottom: 8px; }
+.gf-anatomy-svg { width: 100%; max-width: 215px; height: auto; display: block; margin: 0 auto; }
+.gf-body-base { fill: #1f1f1f; stroke: #404040; stroke-width: 1.5; }
+.gf-muscle { fill: #3a3a3a; stroke: #151515; stroke-width: 1; cursor: pointer; transition: fill 0.18s ease, filter 0.18s ease, stroke 0.18s ease; }
+.gf-muscle:hover { stroke: #ffffff; filter: brightness(1.18); }
+.gf-muscle.is-primary { fill: #ff5722 !important; filter: drop-shadow(0 0 6px rgba(255, 87, 34, 0.55)); }
+.gf-muscle.is-secondary { fill: #facc15 !important; filter: drop-shadow(0 0 5px rgba(250, 204, 21, 0.4)); }
+.gf-muscle.is-selected { stroke: #ffffff; stroke-width: 1.8; }
+.gf-anatomy-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #262626; font-size: 0.78rem; color: #d4d4d4; }
+.gf-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.gf-legend-dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+.gf-legend-dot.primary   { background: #ff5722; box-shadow: 0 0 8px rgba(255, 87, 34, 0.5); }
+.gf-legend-dot.secondary { background: #facc15; box-shadow: 0 0 6px rgba(250, 204, 21, 0.4); }
+.gf-legend-dot.other     { background: #3a3a3a; border: 1px solid #525252; }
+.gf-anatomy-tooltip { margin-top: 10px; min-height: 24px; font-size: 0.82rem; color: #ff8c42; text-align: center; font-weight: 600; }
+@media (max-width: 520px) { .gf-anatomy-views { grid-template-columns: 1fr; } }
